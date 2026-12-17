@@ -18,7 +18,7 @@
   Ничего не удаляет и не ослабляет. Правило 'KILLSWITCH aiproxy' не трогает. Лог: logs\harden-*.log
 #>
 param(
-    [string] $UserName = 'aiproxy',
+    [ValidateSet('aiproxy')][string] $UserName = 'aiproxy',
     [string] $UserGuardBinary = '',
     [switch] $SkipFolderAcl,   # не менять права на папку ai-proxy (шаг 1)
     [string] $TaskName = 'AIProxy Killswitch Watchdog'
@@ -93,11 +93,10 @@ try {
     }
 
     # ------------------------------------------------------------ 2b. Cowork (cowork-svc.exe, LocalSystem)
-    $img = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\CoworkVMService' -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
-    if ($img -and (Test-Path -LiteralPath $gx)) {
+    . (Join-Path $here 'guard-state.ps1')
+    $cx = Get-CoworkExe
+    if ($cx -and (Test-Path -LiteralPath $gx)) {
         Write-Step 'Cowork: WFP-фильтр для cowork-svc.exe (всё, кроме loopback, запрещено)'
-        $img = $img.Trim()
-        $cx = if ($img.StartsWith('"')) { $img.Split('"')[1] } else { $img.Substring(0, $img.ToLower().IndexOf('.exe') + 4) }
         Write-Host "Служба CoworkVMService: $cx"
         Stop-Service -Name CoworkVMService -Force -ErrorAction SilentlyContinue   # могла работать без фильтра
         & $gx cowork-install $cx
@@ -107,7 +106,7 @@ try {
         }
         Write-Host 'Откат: & "C:\Program Files\AIProxy User Guard\AIProxyUserGuard.exe" cowork-remove'
         Write-Host 'Прокси для Cowork берётся из настроек Windows пользователя, запустившего Claude (у aiproxy: 127.0.0.1:2080 из aiproxy-user-config.ps1).'
-    } elseif ($img) {
+    } elseif ($cx) {
         Write-Host "ВНИМАНИЕ: служба CoworkVMService есть, но $gx не установлен - Cowork НЕ защищён (передайте -UserGuardBinary)." -ForegroundColor Red
     }
 
@@ -117,6 +116,7 @@ try {
     if (-not (Test-Path $wd)) { New-Item -ItemType Directory -Path $wd | Out-Null }
     if ((Get-Item $wd).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$wd - точка повторной обработки, остановка." }
     Invoke-Icacls @($wd, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX', '/Q')
+    Copy-Item (Join-Path $here 'guard-state.ps1') (Join-Path $wd 'guard-state.ps1') -Force
     Copy-Item (Join-Path $here 'check-firewall.ps1')   (Join-Path $wd 'check-firewall.ps1')   -Force
     Copy-Item (Join-Path $here 'watchdog-aiproxy.ps1') (Join-Path $wd 'watchdog-aiproxy.ps1') -Force
     Get-ChildItem $wd -File | ForEach-Object { Invoke-Icacls @($_.FullName, '/reset', '/Q') }
@@ -129,11 +129,24 @@ try {
               -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $TaskName -Action $act -Trigger $trg -Principal $pri -Settings $set `
         -Description 'Завершает процессы aiproxy и гасит Cowork, если киллсвитч перестал применяться' -Force | Out-Null
+    $startedAt = [datetime]::UtcNow
     Start-ScheduledTask -TaskName $TaskName
-    Start-Sleep -Seconds 6
+    $deadline = $startedAt.AddSeconds(35)
+    do {
+        Start-Sleep -Seconds 2
+        $ready = (Get-Item (Join-Path $wd 'status.txt') -ErrorAction SilentlyContinue).LastWriteTimeUtc -ge $startedAt
+        if ($cx) {
+            $freshCowork = (Get-Item (Join-Path $wd 'cowork-status.txt') -ErrorAction SilentlyContinue).LastWriteTimeUtc -ge $startedAt
+            $ready = $ready -and $freshCowork
+        }
+    } until ($ready -or [datetime]::UtcNow -gt $deadline)
+    if (!$ready) { throw 'Нет новых статусов после запуска сторожа.' }
     Get-ScheduledTask -TaskName $TaskName | Format-Table TaskName, State -AutoSize | Out-String | Write-Host
     if (Test-Path (Join-Path $wd 'watchdog.log')) { Get-Content (Join-Path $wd 'watchdog.log') -Tail 4 | Write-Host }
 
+    if ((Get-ScheduledTask -TaskName $TaskName).State -ne 'Running') { throw 'Сторож не запущен.' }
+    Assert-RecentState (Get-Content (Join-Path $wd 'status.txt') -Raw -Encoding UTF8) $sid
+    if ($cx) { Assert-CoworkReady } else { Write-Warning 'Нет CoworkVMService. Запуск Claude пока закрыт.' }
     Write-Step 'ГОТОВО'
 } catch {
     Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red

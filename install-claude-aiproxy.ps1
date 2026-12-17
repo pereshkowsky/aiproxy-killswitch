@@ -2,7 +2,7 @@
   Запускать ОТ ИМЕНИ aiproxy ('Установить Claude (aiproxy).cmd').
   Claude у основного пользователя стоит как MSIX-пакет (Claude_pzs8sxrjxfjjc).
   Файлы пакета уже лежат в C:\Program Files\WindowsApps, поэтому ничего не скачивается:
-  пакет просто регистрируется для aiproxy. Обновления Claude потом ставит сам (через прокси).
+  пакет просто регистрируется для aiproxy. После обновления повторите проверки.
 #>
 $ErrorActionPreference = 'Stop'
 $family = 'Claude_pzs8sxrjxfjjc'
@@ -11,7 +11,10 @@ try { Start-Transcript -Path (Join-Path $logDir ("install-claude-{0:yyyyMMdd-HHm
 
 try {
     Write-Host "Пользователь: $env:USERDOMAIN\$env:USERNAME"
-    if ($env:USERNAME -ne 'aiproxy') { throw 'Это нужно запускать от aiproxy, а не от основного пользователя.' }
+    . (Join-Path $PSScriptRoot 'guard-state.ps1')
+    Assert-ProxyIdentity
+    & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\check-firewall.ps1"
+    if ($LASTEXITCODE -ne 0) { throw 'Защита не подтверждена.' }
 
     $pkg = Get-AppxPackage -Name 'Claude' | Where-Object { $_.PackageFamilyName -eq $family }
     if ($pkg) {
@@ -33,11 +36,12 @@ try {
 
     $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\claude-desktop.exe'
     if (Test-Path $alias) { Write-Host "Алиас запуска есть: $alias" -ForegroundColor Green }
-    else { Write-Warning "Алиаса $alias нет - ярлык 'Claude (aiproxy).cmd' не сработает, нужен другой способ запуска." }
+    else { throw "Алиаса $alias нет - ярлык 'Claude (aiproxy).cmd' не сработает, нужен другой способ запуска." }
     Write-Host 'OK'
 }
 catch {
     Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
 }
 finally {
     try { Stop-Transcript | Out-Null } catch {}

@@ -1,21 +1,24 @@
 ﻿<#
   Запускается ОТ ИМЕНИ aiproxy (его вызывает setup-aiproxy.ps1).
   Прописывает прокси, чтобы программы нормально работали через Throne, а не просто
-  упирались в файрвол. Утечку предотвращает НЕ этот файл, а правило файрвола.
+  упирались в файрвол. Прямой выход блокируют фильтры Windows.
 
-  Вручную (из 'Терминал (aiproxy).cmd'), если поменяли порт в Throne:
+  Вручную (из 'Терминал (aiproxy).cmd'), повторное применение:
     powershell -ExecutionPolicy Bypass -File C:\AI-Tools\ai-proxy\aiproxy-user-config.ps1 -ProxyPort 2080
 #>
 param(
-    [int]    $ProxyPort = 2080,
+    [ValidateRange(2080,2080)][int] $ProxyPort = 2080,
     [string] $PythonDir = ''
 )
 $ErrorActionPreference = 'Stop'
 $logDir = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'logs'
-try { Start-Transcript -Path (Join-Path $logDir ("user-config-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))) | Out-Null } catch {}
+$logging = $false
+try { Start-Transcript -Path (Join-Path $logDir ("user-config-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))) | Out-Null; $logging = $true } catch { Write-Warning "Журнал недоступен: $_" }
 
 try {
     Write-Host "Пользователь: $env:USERDOMAIN\$env:USERNAME, профиль: $env:USERPROFILE"
+    . (Join-Path $PSScriptRoot 'guard-state.ps1')
+    Assert-ProxyIdentity
     $http = "http://127.0.0.1:$ProxyPort"
 
     # Переменные окружения: language_server (Go), Claude Code, git, curl, pip, uv, npm, requests, httpx...
@@ -50,14 +53,6 @@ try {
         }
         Write-Host "curl: $rc -> ssl-revoke-best-effort"
     }
-    # Git: то же самое, но только если он настроен на Schannel (у OpenSSL-бэкенда этой проблемы нет).
-    if (Get-Command git -ErrorAction SilentlyContinue) {
-        $backend = (& git config --get http.sslBackend 2>$null)
-        if ("$backend" -eq 'schannel') {
-            & git config --global http.schannelCheckRevoke false
-            Write-Host 'git: http.sslBackend=schannel -> http.schannelCheckRevoke=false'
-        } else { Write-Host "git: sslBackend='$backend' - менять не нужно" }
-    }
     Write-Host 'OK'
     exit 0
 }
@@ -66,5 +61,5 @@ catch {
     exit 1
 }
 finally {
-    try { Stop-Transcript | Out-Null } catch {}
+    if ($logging) { Stop-Transcript | Out-Null }
 }

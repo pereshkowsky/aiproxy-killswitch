@@ -1,5 +1,7 @@
 @echo off
 chcp 65001 >nul
-powershell -NoProfile -ExecutionPolicy Bypass -File "C:\AI-Tools\ai-proxy\check-firewall.ps1" -RuleName "KILLSWITCH aiproxy"
-if errorlevel 1 (echo. & echo Запуск отменён: киллсвитч не активен. & pause & exit /b 1)
-runas /user:%COMPUTERNAME%\aiproxy /savecred "powershell -NoExit -NoProfile -ExecutionPolicy Bypass"
+cd /d "%SystemRoot%\System32" || exit /b 1
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\AI-Tools\ai-proxy\check-firewall.ps1"
+if errorlevel 1 (echo Запуск отменён: защита не подтверждена. & pause & exit /b 1)
+"%SystemRoot%\System32\runas.exe" /user:%COMPUTERNAME%\aiproxy /savecred "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoExit -NoProfile -ExecutionPolicy Bypass"
+if errorlevel 1 (pause & exit /b 1)

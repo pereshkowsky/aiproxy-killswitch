@@ -103,16 +103,5 @@ try {
     }
 } catch { Write-Host "ОШИБКА WFP state: $($_.Exception.Message)" -ForegroundColor Red; try { Pop-Location } catch {} }
 
-Write-Section 'Перехват HTTPS Kaspersky (от текущего админа; только чтение сертификата)'
-try {
-    $tcp = New-Object Net.Sockets.TcpClient; $tcp.Connect('api.ipify.org', 443)
-    $ssl = New-Object Net.Security.SslStream($tcp.GetStream(), $false, ([Net.Security.RemoteCertificateValidationCallback]{ $true }))
-    $ssl.AuthenticateAsClient('api.ipify.org')
-    $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 $ssl.RemoteCertificate
-    Write-Host "Issuer: $($c.Issuer)"
-    Write-Host '(Если Issuer содержит Kaspersky — Kaspersky перехватывает TLS и сам устанавливает исходящее соединение.)'
-    $ssl.Dispose(); $tcp.Close()
-} catch { Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red }
-
 Write-Host "`nГОТОВО. Ничего не изменено."
 try { Stop-Transcript | Out-Null } catch {}

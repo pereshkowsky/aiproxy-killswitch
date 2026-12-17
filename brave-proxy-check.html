@@ -5,8 +5,7 @@
 <style>html{font:18px/1.5 system-ui;color-scheme:light dark}main{max-width:38em;margin:12vh auto;padding:0 1.4em}h1{font-size:1.55em}strong{font-variant-numeric:tabular-nums}</style></head>
 <body><main><h1>Brave для Claude</h1><p id="status" role="status">Проверяю внешний IP этого окна…</p><p id="next"></p></main>
 <script>
-// Впишите внешний IP вашего прокси/VPN-выхода:
-const EXPECTED_IP = '0.0.0.0';
+const EXPECTED_IP = prompt('Введите ожидаемый внешний IPv4 прокси для сверки')?.trim();
 async function checkAddress() {
   const status = document.getElementById('status');
   const next = document.getElementById('next');
@@ -15,7 +14,7 @@ async function checkAddress() {
     if (!response.ok) throw new Error('HTTP ' + response.status);
     const { ip } = await response.json();
     if (typeof ip !== 'string' || !/^[0-9a-f.:]+$/i.test(ip)) throw new Error('Некорректный ответ сервиса');
-    document.title = 'AIProxy IP ' + ip;
+    document.title = ip === EXPECTED_IP ? 'Brave — IP проверен' : 'Brave — остановите вход';
     status.textContent = 'Внешний IP этого окна: ' + ip;
     next.textContent = ip === EXPECTED_IP ? 'Прокси подтверждён. Вставьте ссылку входа из Claude в адресную строку этого окна.' : 'IP отличается от ожидаемого ' + EXPECTED_IP + '. Остановите вход и проверьте Throne.';
   } catch {

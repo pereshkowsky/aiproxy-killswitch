@@ -4,7 +4,7 @@ try {
     $expected = ([Security.Principal.NTAccount]::new($env:COMPUTERNAME, 'aiproxy')).Translate([Security.Principal.SecurityIdentifier])
     if ($account.User.Value -ne $expected.Value) { throw 'Запустите ярлык Brave (aiproxy) с рабочего стола.' }
     $check = Join-Path $PSScriptRoot 'check-firewall.ps1'
-    & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $check
+    & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $check -CheckIdentity
     if ($LASTEXITCODE -ne 0) { throw 'Проверка киллсвитча не прошла.' }
     $exe = Join-Path $env:ProgramFiles 'BraveSoftware\Brave-Browser\Application\brave.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Brave не найден.' }

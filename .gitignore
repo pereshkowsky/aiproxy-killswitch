@@ -9,3 +9,9 @@ refs/
 *.before-claude.ps1
 /docs/AGENT_PROMPT.md
 /docs/HANDOFF-PROMPT.md
+*.jsonl
+*.env
+*.pfx
+*.pem
+*.key
+*.lnk

@@ -17,11 +17,10 @@
   Лог: C:\ProgramData\AIProxyKillswitch\watchdog.log (только смены состояния и действия).
 #>
 param(
-    [string] $UserName = 'aiproxy',
+    [ValidateSet('aiproxy')][string] $UserName = 'aiproxy',
     [int]    $IntervalSec = 10,
     [int]    $CoworkTickSec = 2,
-    [int]    $CoworkRecheckSec = 60,
-    [string] $CoworkService = 'CoworkVMService',
+    [ValidateRange(1,10)][int] $CoworkRecheckSec = 10,
     [string] $GuardExe = (Join-Path $env:ProgramFiles 'AIProxy User Guard\AIProxyUserGuard.exe')
 )
 $ErrorActionPreference = 'Continue'
@@ -29,30 +28,23 @@ $dir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $check = Join-Path $dir 'check-firewall.ps1'
 $log   = Join-Path $dir 'watchdog.log'
 $who   = "$env:COMPUTERNAME\$UserName"
-$svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$CoworkService"
+$CoworkService = 'CoworkVMService'
+. (Join-Path $dir 'guard-state.ps1')
+$account = [Security.Principal.NTAccount]::new([Environment]::MachineName, $UserName)
+$sid = $account.Translate([Security.Principal.SecurityIdentifier]).Value
 
 function Write-WatchLog([string]$m) {
     $line = '{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $m
     try {
         if ((Test-Path $log) -and (Get-Item $log).Length -gt 5MB) { Move-Item $log "$log.old" -Force }
         Add-Content -Path $log -Value $line -Encoding UTF8
-    } catch { }
+    } catch { Write-Warning $_.Exception.Message }
 }
 function Set-StateFile([string]$name, [bool]$ok, [string]$extra = '') {
     try {
         $state = if ($ok) { 'OK' } else { 'FAIL' }
         [IO.File]::WriteAllText((Join-Path $dir $name), ("{0} {1:o} {2}" -f $state, (Get-Date).ToUniversalTime(), $extra).Trim())
-    } catch { }
-}
-function Get-CoworkExe {
-    # $null - службы нет; иначе полный путь к exe из ImagePath (в кавычках или до .exe)
-    $img = (Get-ItemProperty -LiteralPath $svcKey -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
-    if (-not $img) { return $null }
-    $img = [Environment]::ExpandEnvironmentVariables($img.Trim())
-    if ($img.StartsWith('"')) { return $img.Substring(1, $img.IndexOf('"', 1) - 1) }
-    $i = $img.ToLower().IndexOf('.exe')
-    if ($i -ge 0) { return $img.Substring(0, $i + 4) }
-    return $img
+    } catch { Write-Warning $_.Exception.Message }
 }
 function Stop-Cowork([string]$why) {
     Stop-Service -Name $CoworkService -Force -ErrorAction SilentlyContinue
@@ -61,6 +53,7 @@ function Stop-Cowork([string]$why) {
 }
 function Invoke-Guard([string[]]$a) {
     if (-not (Test-Path -LiteralPath $GuardExe)) { return @{ ok = $false; out = "нет $GuardExe" } }
+    $global:LASTEXITCODE = -1
     $o = (& $GuardExe @a 2>&1 | Out-String).Trim() -replace '\s+', ' '
     return @{ ok = ($LASTEXITCODE -eq 0); out = $o }
 }
@@ -79,13 +72,14 @@ while ($true) {
         $ok = $false
         $detail = ''
         try {
+            $global:LASTEXITCODE = -1
             $detail = (& $check -UserName $UserName -NoStatusFile *>&1 | Out-String).Trim()
             $ok = ($LASTEXITCODE -eq 0)
         } catch { $detail = "исключение: $($_.Exception.Message)" }
         if ($ok -ne $last) { Write-WatchLog ($(if ($ok) { 'OK: ' } else { 'ЗАЩИТЫ НЕТ: ' }) + ($detail -replace '\s+', ' ')) }
         $last = $ok
         # Папку может менять только SYSTEM/Администраторы, поэтому подделать файл процесс aiproxy не может.
-        Set-StateFile 'status.txt' $ok
+        Set-StateFile 'status.txt' $ok $sid
         if (-not $ok) {
             $out = (& taskkill.exe /F /T /FI "USERNAME eq $who" 2>&1 | Out-String).Trim()
             if ($out -and $out -notmatch 'отсутствуют|не найдены|No tasks') { Write-WatchLog "taskkill: $($out -replace '\s+', ' ')" }
@@ -98,11 +92,14 @@ while ($true) {
         if (-not $exe) {
             if ($coworkLast -ne 'absent') { Write-WatchLog "Cowork: служба $CoworkService не найдена - нечего защищать" }
             $coworkLast = 'absent'
-            Set-StateFile 'cowork-status.txt' $true 'no-service'
+            $coworkOkExe = $null
+            Set-StateFile 'cowork-status.txt' $false 'no-service'
         } elseif ($exe -ne $coworkOkExe -or ((Get-Date) - $coworkOkAt).TotalSeconds -ge $CoworkRecheckSec) {
+            if ($coworkOkExe -ne $exe) { Set-StateFile 'cowork-status.txt' $false 'pending' }
             $r = Invoke-Guard @('cowork-check', $exe)
             if (-not $r.ok) {
                 $why = if ($coworkOkExe -and $exe -ne $coworkOkExe) { "путь сменился ($exe)" } else { "фильтр не подтверждён: $($r.out)" }
+                Set-StateFile 'cowork-status.txt' $false 'checking'
                 Stop-Cowork $why
                 $i = Invoke-Guard @('cowork-install', $exe)
                 $r = Invoke-Guard @('cowork-check', $exe)
@@ -125,6 +122,7 @@ while ($true) {
     } catch {
         Write-WatchLog "Cowork: исключение $($_.Exception.Message) - гашу службу"
         $coworkOkExe = $null
+        Set-StateFile 'cowork-status.txt' $false 'error'
         Stop-Cowork 'исключение'
     }
     Start-Sleep -Seconds $CoworkTickSec

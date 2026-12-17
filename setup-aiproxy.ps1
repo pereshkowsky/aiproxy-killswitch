@@ -5,7 +5,7 @@
   Создаёт обычного (НЕ админ) пользователя, которому файрвол Windows запрещает
   любые исходящие соединения, кроме 127.0.0.1 / ::1. Всё, что запущено от этого
   пользователя, выходит в интернет только через прокси Throne (127.0.0.1:2080).
-  Throne упал / не запущен -> сети нет совсем.
+  Прямой выход блокируют фильтры. Loopback остаётся доступен.
 
   ПЕРЕД ЗАПУСКОМ:
     1. Kaspersky оставьте как есть (включённым). Скрипт включит файрвол Windows
@@ -18,17 +18,19 @@
   Можно запускать повторно: ничего не дублирует. Лог: C:\AI-Tools\ai-proxy\logs\
 #>
 param(
-    [string]   $UserName    = 'aiproxy',
-    [int]      $ProxyPort   = 2080,
-    [string[]] $ProjectDirs = @('C:\AI-Tools'),
-    # Ваш Python, которым aiproxy будет пользоваться без установки (только чтение).
-    [string]   $PythonDir   = "$env:USERPROFILE\.pyenv\pyenv-win\versions\3.12.6",
+    [ValidateSet('aiproxy')][string] $UserName    = 'aiproxy',
+    [ValidateRange(2080,2080)][int] $ProxyPort   = 2080,
+    [string[]] $ProjectDirs = @(),
+    [string]   $PythonDir   = '',
     [string]   $SourceApp   = "$env:LOCALAPPDATA\Programs\Antigravity",
     [switch]   $SkipAntigravity
 )
 $ErrorActionPreference = 'Stop'
 $here     = Split-Path -Parent $MyInvocation.MyCommand.Path
 $logDir   = Join-Path $here 'logs'
+if ($here -ne 'C:\AI-Tools\ai-proxy') { throw 'Путь установки должен быть C:\AI-Tools\ai-proxy.' }
+. (Join-Path $here 'folder-rights.ps1')
+foreach ($d in $ProjectDirs) { Assert-ProjectPath $d $here }
 New-Item -ItemType Directory -Force $logDir | Out-Null
 Start-Transcript -Path (Join-Path $logDir ("setup-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))) | Out-Null
 
@@ -43,6 +45,7 @@ try {
 # ---------------------------------------------------------------- 1. пользователь
 Step "Пользователь $UserName"
 $pw   = Read-Host "Пароль для $UserName (новый, если пользователя ещё нет)" -AsSecureString
+if (!$pw.Length) { throw 'Пустой пароль не поддерживается.' }
 $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
 if (-not $user) {
     $user = New-LocalUser -Name $UserName -Password $pw -PasswordNeverExpires `
@@ -56,7 +59,7 @@ if (-not $user) {
 $sid = $user.SID.Value
 
 $adminsGroup = (Get-LocalGroup -SID 'S-1-5-32-544').Name
-if ((net localgroup $adminsGroup) -contains $UserName) {
+if (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.SID.Value -eq $sid }) {
     throw "$UserName состоит в группе '$adminsGroup'. Уберите его оттуда, иначе процесс от его имени сможет снять киллсвитч."
 }
 
@@ -71,7 +74,7 @@ Set-NetFirewallProfile -All -Enabled True
 $off = @(Get-NetFirewallProfile | Where-Object { "$($_.Enabled)" -ne 'True' })
 if ($off) {
     throw ("Профили файрвола всё ещё выключены: " + ($off.Name -join ', ') +
-           ". Похоже, Kaspersky не даёт включить файрвол Windows рядом со своим 'Сетевым экраном'. Киллсвитч в таком виде не работает - см. AGENT_PROMPT.md, раздел 'Если с Kaspersky несовместимо'.")
+           ". Похоже, Kaspersky не даёт включить файрвол Windows рядом со своим 'Сетевым экраном'. Киллсвитч в таком виде не работает - см. INSTALL.md.")
 }
 $expectedLocalUser = "D:(A;;CC;;;$sid)"
 $existingRules = @(Get-NetFirewallRule -ErrorAction Stop | Where-Object { $_.DisplayName -eq $ruleName })
@@ -101,22 +104,20 @@ Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultOutboundAction -Auto
 # ---------------------------------------------------------------- 3. доступ к папкам
 Step 'Доступ к папкам'
 foreach ($d in $ProjectDirs) {
-    if (-not (Test-Path $d)) { Write-Warning "Нет папки $d - пропускаю"; continue }
-    icacls $d /grant "${UserName}:(OI)(CI)M" /C /Q | Out-Null
-    Write-Host "Изменение разрешено: $d (icacls код $LASTEXITCODE)"
+    Grant-ProxyFolder $d $sid 'M'
 }
 $pyOk = $false
 if ($PythonDir -and (Test-Path (Join-Path $PythonDir 'python.exe'))) {
-    icacls $PythonDir /grant "${UserName}:(OI)(CI)RX" /C /Q | Out-Null
-    Write-Host "Только чтение/запуск: $PythonDir (icacls код $LASTEXITCODE)"
+    Assert-ProjectPath $PythonDir $here
+    Grant-ProxyFolder $PythonDir $sid 'RX'
     $pyOk = $true
 } else {
-    Write-Warning "Python не найден в '$PythonDir' - aiproxy будет без него."
+    if ($PythonDir) { throw 'Проверьте -PythonDir.' }
 }
 
 # ---------------------------------------------------------------- 4. профиль + прокси-настройки
 Step "Профиль $UserName и настройки прокси"
-$cred = New-Object System.Management.Automation.PSCredential ($UserName, $pw)
+$cred = [Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$UserName", $pw)
 $cfg  = Join-Path $here 'aiproxy-user-config.ps1'
 $cfgArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$cfg`"", '-ProxyPort', $ProxyPort)
 if ($pyOk) { $cfgArgs += @('-PythonDir', "`"$PythonDir`"") }
@@ -136,7 +137,7 @@ if (-not $SkipAntigravity) {
         Write-Warning 'Antigravity запущен - закройте его, иначе часть файлов может не скопироваться.'
     }
     if (Test-Path (Join-Path $SourceApp 'Antigravity.exe')) {
-        robocopy $SourceApp $agDest /MIR /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        robocopy $SourceApp $agDest /E /XJ /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy завершился с кодом $LASTEXITCODE" }
         Write-Host "Скопировано в $agDest"
     } else {
@@ -144,43 +145,11 @@ if (-not $SkipAntigravity) {
     }
 }
 
-# ---------------------------------------------------------------- 6. ярлыки запуска
-Step 'Ярлыки запуска'
-$who   = "$env:COMPUTERNAME\$UserName"
-$px    = "--proxy-server=http://127.0.0.1:$ProxyPort"
-$ps    = 'powershell -NoExit -NoProfile -ExecutionPolicy Bypass'
-$alias = Join-Path $profilePath 'AppData\Local\Microsoft\WindowsApps\claude-desktop.exe'
-$launchers = [ordered]@{
-    'Проверка киллсвитча.cmd'     = "runas /user:$who /savecred `"$ps -File $here\test-killswitch.ps1 -ProxyPort $ProxyPort`""
-    'Терминал (aiproxy).cmd'      = "runas /user:$who /savecred `"$ps`""
-    'Установить Claude (aiproxy).cmd' = "runas /user:$who /savecred `"$ps -File $here\install-claude-aiproxy.ps1`""
-    'Claude (aiproxy).cmd'        = "runas /user:$who /savecred `"powershell -NoProfile -WindowStyle Hidden -Command & '$alias' $px`""
-    'Antigravity (aiproxy).cmd'   = "runas /user:$who /savecred `"$agDest\Antigravity.exe $px`""
-}
-# Перед запуском приложений: если файрвол Windows выключен (например, его снова
-# выключил Kaspersky) или правила нет - не запускать, иначе пойдёт реальный IP.
-$guard = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$here\check-firewall.ps1`" -RuleName `"$ruleName`"`r`n" +
-         "if errorlevel 1 (echo. & echo Запуск отменён: киллсвитч не активен. & pause & exit /b 1)`r`n"
-foreach ($name in $launchers.Keys) {
-    $pre  = if ($name -like 'Claude*' -or $name -like 'Antigravity*' -or $name -like 'Терминал*') { $guard } else { '' }
-    $body = "@echo off`r`nchcp 65001 >nul`r`n" + $pre + $launchers[$name] + "`r`n"
-    [IO.File]::WriteAllText((Join-Path $here $name), $body, (New-Object Text.UTF8Encoding $false))
-    Write-Host $name
-}
-
-Step 'ГОТОВО'
-Write-Host @"
-Дальше (Throne должен быть запущен):
-  1. 'Проверка киллсвитча.cmd'  - первый раз спросит пароль $UserName и запомнит его.
-  2. 'Установить Claude (aiproxy).cmd' - регистрирует уже установленный Claude для $UserName.
-  3. 'Claude (aiproxy).cmd' / 'Antigravity (aiproxy).cmd'.
-"@ -ForegroundColor Green
-}
-catch {
+Write-Host 'Профиль подготовлен. До запуска приложений обязательны harden-aiproxy.ps1 и проверки из INSTALL.md.'
+} catch {
     Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
     exit 1
-}
-finally {
+} finally {
     Stop-Transcript | Out-Null
 }

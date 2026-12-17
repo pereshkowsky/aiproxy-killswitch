@@ -1,0 +1,11 @@
+logs/
+backup/
+*.exe
+*.obj
+*.pdb
+*.ilk
+*.log
+refs/
+*.before-claude.ps1
+/docs/AGENT_PROMPT.md
+/docs/HANDOFF-PROMPT.md

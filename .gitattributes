@@ -1,0 +1,2 @@
+# Keep files byte-for-byte: PowerShell 5.1 needs UTF-8 BOM, .cmd files need CRLF.
+* -text
